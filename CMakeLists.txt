@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.20)
+project(RoguelikeEngine VERSION 0.1.0 LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# SFML 2.x API; SFML 3 requires a separate migration.
+find_package(SFML 2.5...<3 COMPONENTS graphics window system REQUIRED)
+find_package(nlohmann_json 3.11 REQUIRED)
+add_executable(roguelike src/main.cpp)
+target_link_libraries(roguelike PRIVATE sfml-graphics sfml-window sfml-system nlohmann_json::nlohmann_json)
+include(CTest)
+if(BUILD_TESTING)
+  add_test(NAME dependency_smoke COMMAND roguelike --self-test)
+endif()
