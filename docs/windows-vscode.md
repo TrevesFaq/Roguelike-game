@@ -46,7 +46,7 @@ git checkout 2024.11.16
 Set-Location C:\dev
 git clone https://github.com/TrevesFaq/Roguelike-game.git
 Set-Location Roguelike-game
-git switch develop
+git switch feature/core
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=C:/dev/vcpkg/scripts/buildsystems/vcpkg.cmake"
 cmake --build build --config Debug --parallel 2
 ctest --test-dir build -C Debug --output-on-failure
@@ -54,7 +54,7 @@ ctest --test-dir build -C Debug --output-on-failure
 code .
 ```
 
-Появится окно с зелёным квадратом; Escape закрывает его.
+Откроется главное меню игры «Литейный завод». Управление описано в [README](../README.md).
 Проверка без окна: `.\build\Debug\roguelike.exe --self-test`.
 В VS Code выберите kit Visual Studio 2022 x64, затем команды **CMake: Configure**,
 **CMake: Build**, **CMake: Run Without Debugging** или **CMake: Debug**.
@@ -62,5 +62,3 @@ code .
 игнорируемый `CMakeUserPresets.json` или пользовательскую настройку
 `cmake.configureSettings.CMAKE_TOOLCHAIN_FILE` путь к vcpkg toolchain выше.
 Не сохраняйте персональные абсолютные пути в общие настройки репозитория.
-
-Windows-команды подготовлены для этого стека, но в облачной Linux-среде не выполнялись.
