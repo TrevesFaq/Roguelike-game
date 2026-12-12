@@ -15,10 +15,11 @@ constexpr float enemySight = 14.f;
 constexpr float bossSight = 18.f;
 constexpr float smallClearance = 1.25f;
 constexpr float largeClearance = 2.2f;
+constexpr std::size_t remainsLimit = 96;
 constexpr std::array<const wchar_t*, 6> survivorLines{{
-    L"СТОЙ. Я СВОЙ. ДУМАЛ, ИЗ ВАШЕЙ ЭКСПЕДИЦИИ НИКТО НЕ ВЫЖИЛ.",
-    L"МЫ ПЕРЕГРЕЛИ ПЕЧЬ. ПОТОМ ИЗ РЕАКТОРА ПОЛЕЗЛО ЧТО-ТО ЖИВОЕ.",
-    L"Я ЗАПЕР ЕГО НА МИНУС ВТОРОМ. ОБЕСТОЧИТЬ ЗАВОД УЖЕ ПОЗДНО.",
+    L"СТОЙ. Я СВОЙ. ОНИ МЕНЯ ПОКУСАЛИ. Я ЕЛЕ ДЫШУ.",
+    L"СВЕТ ВКЛЮЧИЛ СТАНКИ. ИЗ НИХ ПОЛЕЗЛО ТО, ЧТО ОСТАЛОСЬ ОТ СМЕНЫ.",
+    L"ВСЁ ЭТО ТЯНЕТСЯ К РЕАКТОРУ. ТАМ УЖЕ ЦЕЛАЯ ГОРА ПЛОТИ.",
     L"ДЕРЖИ КЛЮЧ И ЗАРЯД. СНАЧАЛА УБЕЙ МАССУ, ПОТОМ ЗАМИНИРУЙ РЕАКТОР.",
     L"СРАБОТАЕТ АВАРИЙНЫЙ ПРОХОД НА ПЕРВОМ. ДАЛЬШЕ БЕГИ К ПОЖАРНОМУ ВЫХОДУ НА ТРЕТЬЕМ.",
     L"У ТЕБЯ БУДЕТ ПОЛТОРЫ МИНУТЫ. ИДИ. Я ПРИКРОЮ ДВЕРЬ."
@@ -28,10 +29,10 @@ const wchar_t* name(Mob kind) {
     switch (kind) {
     case Mob::Worker: return L"РАБОЧИЙ";
     case Mob::Screamer: return L"ОРУЩИЙ";
-    case Mob::Crawler: return L"ПОЛЗУН";
+    case Mob::Crawler: return L"РЫГАТЕЛЬ";
     case Mob::Spitter: return L"КИСЛОТОПЛЮЙ";
-    case Mob::Spider: return L"ПАУК";
-    case Mob::Giant: return L"ГИГАНТ";
+    case Mob::Fused: return L"СРОСШИЕСЯ";
+    case Mob::Giant: return L"ГОЛЕМ";
     case Mob::Exploder: return L"ВЗРЫВНОЙ";
     case Mob::Vomiter: return L"БЛЕВУН";
     case Mob::Boss: return L"МАССА РЕАКТОРА";
@@ -39,17 +40,13 @@ const wchar_t* name(Mob kind) {
     return L"МОНСТР";
 }
 
-bool ranged(Mob kind) {
-    return kind == Mob::Spitter || kind == Mob::Vomiter;
-}
-
 float enemySpeed(Mob kind) {
     switch (kind) {
     case Mob::Giant: return 4.4f;
     case Mob::Crawler: return 5.1f;
-    case Mob::Spider:
+    case Mob::Fused:
     case Mob::Screamer: return 6.6f;
-    case Mob::Exploder: return 6.9f;
+    case Mob::Exploder: return 7.3f;
     default: return 5.8f;
     }
 }
@@ -75,13 +72,21 @@ Point pathCellNear(const Floor& floor, Vec p, float clearance, const Floor::Dist
 
 } // namespace
 
+bool vomits(Mob mob) {
+    return mob == Mob::Crawler || mob == Mob::Vomiter;
+}
+
+float VomitJet::front() const {
+    return reach * std::clamp(age / expansionTime, 0.f, 1.f);
+}
+
 float enemyRadius(Mob mob) {
     switch (mob) {
     case Mob::Boss: return 2.2f;
     case Mob::Giant: return 1.63f;
-    case Mob::Spider: return 1.25f;
+    case Mob::Fused: return 1.25f;
     case Mob::Crawler: return .69f;
-    case Mob::Exploder: return .86f;
+    case Mob::Exploder: return .65f;
     case Mob::Spitter:
     case Mob::Vomiter: return 1.07f;
     default: return .96f;
@@ -95,6 +100,81 @@ Game::Game(std::uint32_t seed) {
     }
     position = middle(map().entry);
     refreshMap();
+}
+
+void Game::addMods(std::shared_ptr<const ModContent> content) {
+    if (mods || !content || (content->mobs.empty() && content->weapons.empty())) return;
+    mods = std::move(content);
+    for (int id = 0; id < FloorCount; ++id) {
+        Floor& area = floors[id];
+        const Point entrance = id == F1 ? area.entry : (id > F1 ? area.down : area.up);
+        const Point start = id == level ? cellAt(position) : entrance;
+        const auto distances = area.distancesFrom(start, playerRadius);
+        const auto place = [&](float radius, int preferred, int minimum) {
+            Point best = nowhere;
+            int bestScore = Floor::width * Floor::height;
+            for (int y = 0; y < Floor::height; ++y) {
+                for (int x = 0; x < Floor::width; ++x) {
+                    const Point cell{x, y};
+                    const int at = Floor::index(cell);
+                    if (distances[at] < minimum || area.tile(cell) != Tile::Floor ||
+                        area.items[at] != Item::None || cell == area.survivor ||
+                        !area.fits(middle(cell), radius)) continue;
+                    const int score = std::abs(distances[at] - preferred);
+                    if (score >= bestScore) continue;
+                    const bool weaponHere = std::any_of(area.modWeapons.begin(), area.modWeapons.end(),
+                        [cell](const WeaponPickup& pickup) { return pickup.cell == cell; });
+                    const bool nearEnemy = std::any_of(area.enemies.begin(), area.enemies.end(),
+                        [cell, radius](const Enemy& enemy) {
+                            return length(middle(cell) - enemy.position) < 3.f + radius;
+                        });
+                    if (weaponHere || nearEnemy) continue;
+                    best = cell;
+                    bestScore = score;
+                }
+            }
+            return best;
+        };
+        for (std::size_t i = 0; i < mods->weapons.size(); ++i) {
+            if (mods->weapons[i].floor != id) continue;
+            const Point cell = place(playerRadius, 4, 3);
+            if (cell != nowhere) area.modWeapons.push_back({cell, static_cast<int>(i)});
+        }
+        for (std::size_t i = 0; i < mods->mobs.size(); ++i) {
+            const auto& spec = mods->mobs[i];
+            if (spec.floor != id) continue;
+            for (int count = 0; count < spec.count; ++count) {
+                const Point cell = place(enemyRadius(spec.behavior), 20 + count * 5, 15);
+                if (cell == nowhere) break;
+                auto enemy = makeEnemy(cell, spec.behavior);
+                enemy.hp = spec.health;
+                enemy.mod = static_cast<int>(i);
+                area.enemies.push_back(enemy);
+            }
+        }
+    }
+    refreshMap();
+}
+
+const ModMob* Game::modMob(const Enemy& enemy) const {
+    return mods && enemy.mod >= 0 ? &mods->mobs[enemy.mod] : nullptr;
+}
+
+const ModWeapon* Game::activeModWeapon() const {
+    return selected == Weapon::Mod ? &modWeapon(ownedWeapons[modSlot]) : nullptr;
+}
+
+const ModWeapon* Game::swingModWeapon() const {
+    return swingTime > 0.f && swingMod >= 0 ? &modWeapon(swingMod) : nullptr;
+}
+
+const ModWeapon* Game::fireModWeapon() const {
+    return fireTime > 0.f && fireMod >= 0 ? &modWeapon(fireMod) : nullptr;
+}
+
+float Game::modWeaponReadiness() const {
+    const auto* weapon = activeModWeapon();
+    return weapon ? 1.f - std::clamp(modCooldown / weapon->cooldown, 0.f, 1.f) : 0.f;
 }
 
 bool Game::visible(Point p) const {
@@ -157,7 +237,19 @@ void Game::advanceDialogue() {
 }
 
 void Game::collect() {
-    Item& item = floor().items[Floor::index(cellAt(position))];
+    const Point cell = cellAt(position);
+    auto& weapons = floor().modWeapons;
+    const auto pickup = std::find_if(weapons.begin(), weapons.end(),
+                                     [cell](const WeaponPickup& item) { return item.cell == cell; });
+    if (pickup != weapons.end()) {
+        ownedWeapons.push_back(pickup->mod);
+        modSlot = ownedWeapons.size() - 1;
+        selected = Weapon::Mod;
+        const auto note = modWeapon(pickup->mod).name + L" ПОДОБРАНО / 4 СМЕНА МОД-ОРУЖИЯ";
+        setNote(note.c_str());
+        weapons.erase(pickup);
+    }
+    Item& item = floor().items[Floor::index(cell)];
     switch (item) {
     case Item::None: return;
     case Item::Pipe:
@@ -200,9 +292,10 @@ void Game::enter(FloorId destination, bool fromBelow) {
     level = destination;
     position = middle(fromBelow ? map().down : map().up);
     shots.clear();
+    jets.clear();
     fallen.clear();
     effects.clear();
-    blastFuse = 0.f;
+    hazards.clear();
     swingTime = 0.f;
     fireTime = 0.f;
     moving = false;
@@ -287,7 +380,8 @@ void Game::restorePower() {
     for (int id = B1; id <= F3; ++id) {
         auto& enemies = floors[id].enemies;
         for (Enemy& enemy : enemies) {
-            Mob next = Mob::Spider;
+            if (enemy.mod >= 0) continue;
+            Mob next = Mob::Fused;
             switch (enemy.kind) {
             case Mob::Screamer:
                 if (id == F1 || id == F2) next = Mob::Giant;
@@ -303,47 +397,87 @@ void Game::restorePower() {
                     enemy.waypoint = nowhere;
                 }
             }
+            const int previousMax = enemyHealth(enemy.kind);
+            const int newMax = enemyHealth(next);
+            enemy.hp = (enemy.hp * newMax + previousMax - 1) / previousMax;
             enemy.kind = next;
-            enemy.hp = std::min(enemyHealth(next), enemy.hp);
         }
     }
-    for (int id = F1; id <= F3; ++id) {
+    for (int id = B1; id <= F3; ++id) {
         Floor& destination = floors[id];
-        for (Point step : directions) {
-            const Point spawn = destination.reinforcement + step;
+        const Mob kind = id == F3 ? Mob::Exploder : (id == B1 ? Mob::Fused : Mob::Giant);
+        const auto trySpawn = [&](Point spawn) {
+            if (!destination.fits(middle(spawn), enemyRadius(kind)) ||
+                (id == level && length(position - middle(spawn)) < 5.f)) return false;
             const bool occupied = std::any_of(destination.enemies.begin(), destination.enemies.end(),
                 [spawn](const Enemy& enemy) { return length(enemy.position - middle(spawn)) < 3.f; });
-            if (destination.fits(middle(spawn), 1.63f) && !occupied) {
-                destination.enemies.push_back(makeEnemy(spawn, id == F3 ? Mob::Exploder : Mob::Giant));
-                break;
+            if (occupied) return false;
+            destination.enemies.push_back(makeEnemy(spawn, kind));
+            destination.remains.push_back({middle(spawn), kind});
+            return true;
+        };
+        bool emerged = false;
+        for (Point machine : destination.machines) {
+            if (destination.tile(machine) != Tile::Machine) continue;
+            for (Point step : directions) {
+                if (trySpawn(machine + Point{step.x * 4, step.y * 4})) {
+                    emerged = true;
+                    break;
+                }
+            }
+            if (emerged) break;
+        }
+        if (!emerged && destination.reinforcement != nowhere) {
+            for (Point step : directions) {
+                if (trySpawn(destination.reinforcement + step)) break;
             }
         }
     }
-    setNote(L"СВЕТ ВКЛЮЧЁН. НАВЕРХУ ЧТО-ТО ДВИЖЕТСЯ.");
+    setNote(L"СВЕТ ВКЛЮЧЁН. ИЗ СТАНКОВ ПОЛЕЗЛА ПЛОТЬ.");
     refreshMap();
 }
 
 void Game::select(Weapon weapon) {
     if (paused || talking() || result != Outcome::Playing) return;
+    if (weapon == Weapon::Mod) {
+        selectModWeapon();
+        return;
+    }
     if (weapon == Weapon::Nailgun && !nailgun) setNote(L"ГВОЗДЕМЁТ НАХОДИТСЯ В ПОДВАЛЕ.");
     else selected = weapon;
+}
+
+void Game::selectModWeapon() {
+    if (ownedWeapons.empty()) {
+        setNote(L"МОД-ОРУЖИЕ НЕ НАЙДЕНО.");
+        return;
+    }
+    if (selected == Weapon::Mod) modSlot = (modSlot + 1) % ownedWeapons.size();
+    selected = Weapon::Mod;
 }
 
 float Game::pipeReadiness() const {
     return 1.f - std::clamp(pipeCooldown / pipeRecovery, 0.f, 1.f);
 }
 
-void Game::strikeWithPipe() {
+void Game::strikeMelee(int damage, float reach, int mod) {
+    swingMod = mod;
     swingTime = swingDuration;
     swingAim = aim;
+    meleeReach = reach;
     const Point cell = cellAt(position);
     for (Enemy& enemy : floor().enemies) {
         const Vec offset = enemy.position - position;
-        if (enemy.hp > 0 && length(offset) <= pipeReach + enemyRadius(enemy.kind) &&
+        if (enemy.hp > 0 && length(offset) <= reach + enemyRadius(enemy.kind) &&
             dot(directionOf(offset), aim) > .3f && map().clearLine(cell, cellAt(enemy.position))) {
-            hurtEnemy(enemy, pipeDamage);
+            hurtEnemy(enemy, damage);
         }
     }
+}
+
+void Game::strikeWithPipe() {
+    strikeMelee(pipeDamage, pipeReach);
+    const Point cell = cellAt(position);
     for (Point machine : map().machines) {
         if (map().tile(machine) != Tile::Machine || length(middle(machine) - position) > pipeReach + 2.f) continue;
         bool hit = false;
@@ -368,6 +502,10 @@ void Game::strikeWithPipe() {
 }
 
 void Game::attack() {
+    if (selected == Weapon::Mod) {
+        attackWithModWeapon();
+        return;
+    }
     if (selected == Weapon::Pipe) {
         if (pipeCooldown > 0.f) return;
         pipeCooldown = pipeRecovery;
@@ -384,10 +522,42 @@ void Game::attack() {
         return;
     }
     --ammo;
+    fireMod = -1;
     fireTime = fireDuration;
     fireAim = aim;
     firedShot = usingNails ? Shot::Nail : Shot::Gear;
     shots.push_back({position, aim * (usingNails ? 26.f : 17.f), firedShot, usingNails ? .68f : .75f});
+}
+
+void Game::attackWithModWeapon() {
+    if (modCooldown > 0.f) return;
+    const auto& spec = *activeModWeapon();
+    modCooldown = spec.cooldown;
+    if (spec.attack == AttackMode::Melee) {
+        strikeMelee(spec.damage, spec.range, ownedWeapons[modSlot]);
+        return;
+    }
+    if (spec.ammo != Ammo::None) {
+        int& ammo = spec.ammo == Ammo::Gears ? gears : nails;
+        if (ammo == 0) {
+            setNote(L"БОЕПРИПАСЫ КОНЧИЛИСЬ. СМЕНИТЕ ОРУЖИЕ.");
+            return;
+        }
+        --ammo;
+    }
+    constexpr float speed = 26.f;
+    fireMod = ownedWeapons[modSlot];
+    fireTime = fireDuration;
+    fireAim = aim;
+    firedShot = spec.ammo == Ammo::Gears ? Shot::Gear : Shot::Nail;
+    const Vec muzzle = position + aim * .9f;
+    const bool clear = map().walkable(cellAt(muzzle)) && map().clearLine(cellAt(position), cellAt(muzzle));
+    const bool blockedByEnemy = std::any_of(map().enemies.begin(), map().enemies.end(), [&](const Enemy& enemy) {
+        return enemy.hp > 0 && length(muzzle - enemy.position) < enemyRadius(enemy.kind) + .16f;
+    });
+    const float offset = clear && !blockedByEnemy ? .9f : 0.f;
+    shots.push_back({position + aim * offset, aim * speed, firedShot, (spec.range - offset) / speed,
+                     spec.damage, nullptr, &spec.projectileSprite, spec.chainRange});
 }
 
 void Game::hurtEnemy(Enemy& enemy, int damage) {
@@ -397,7 +567,7 @@ void Game::hurtEnemy(Enemy& enemy, int damage) {
     enemy.alert = true;
     enemy.flash = enemyHurtDuration;
     effects.push_back({enemy.position, sparkDuration, false});
-    if (enemy.hp <= 0) fallen.push_back({enemy, deathDuration});
+    if (enemy.hp <= 0) leaveRemains(enemy);
     if (enemy.kind == Mob::Boss) {
         const int halfHealth = enemyHealth(Mob::Boss) / 2;
         if (enemy.hp > 0) {
@@ -408,11 +578,18 @@ void Game::hurtEnemy(Enemy& enemy, int damage) {
             return;
         }
         exitKey = true;
-        blastFuse = 0.f;
+        hazards.clear();
         setNote(L"МАССА УНИЧТОЖЕНА. КЛЮЧ ОТ ПОЖАРНОГО ВЫХОДА У ВАС.");
     } else if (enemy.hp <= 0 && nailgun) {
         nails += 4;
     }
+}
+
+void Game::leaveRemains(const Enemy& enemy) {
+    fallen.push_back({enemy, deathDuration});
+    auto& remains = floor().remains;
+    if (remains.size() >= remainsLimit) remains.erase(remains.begin());
+    remains.push_back({enemy.position, enemy.kind});
 }
 
 bool Game::takeDamage(int damage, const wchar_t* cause) {
@@ -454,6 +631,7 @@ void Game::step(float dt, const PlayerInput& input) {
     }
     attackCooldown -= dt;
     pipeCooldown -= dt;
+    modCooldown -= dt;
     swingTime -= dt;
     fireTime -= dt;
     hurtTime -= dt;
@@ -486,6 +664,8 @@ void Game::step(float dt, const PlayerInput& input) {
     if (input.aim && length(*input.aim - position) > .04f) aim = directionOf(*input.aim - position);
     if (input.attacking) attack();
     updateShots(dt);
+    if (result == Outcome::Playing) updateVomit(dt);
+    if (result == Outcome::Playing) updateBossHazards(dt, previousPosition);
     if (result == Outcome::Playing) updateEnemies(dt);
 }
 
@@ -500,13 +680,14 @@ void Game::updateShots(float dt) {
         if (shot.lifetime <= 0.f) continue;
         if (shot.type == Shot::Acid) {
             if (length(shot.position - position) < playerRadius + .12f) {
-                takeDamage(3, L"КИСЛОТА");
+                takeDamage(shot.damage > 0 ? shot.damage : 3, shot.cause ? shot.cause : L"КИСЛОТА");
                 shot.lifetime = 0.f;
             }
         } else {
             for (Enemy& enemy : floor().enemies) {
                 if (enemy.hp > 0 && length(shot.position - enemy.position) < enemyRadius(enemy.kind) + .16f) {
-                    hurtEnemy(enemy, shot.type == Shot::Nail ? 14 : 9);
+                    hurtEnemy(enemy, shot.damage > 0 ? shot.damage : (shot.type == Shot::Nail ? 14 : 9));
+                    if (shot.chainRange > 0.f) chainSpark(enemy, std::max(1, shot.damage / 2), shot.chainRange);
                     shot.lifetime = 0.f;
                     break;
                 }
@@ -515,6 +696,60 @@ void Game::updateShots(float dt) {
     }
     shots.erase(std::remove_if(shots.begin(), shots.end(),
                                [](const Projectile& shot) { return shot.lifetime <= 0.f; }), shots.end());
+}
+
+void Game::chainSpark(const Enemy& source, int damage, float range) {
+    Enemy* nearest = nullptr;
+    for (Enemy& enemy : floor().enemies) {
+        if (&enemy == &source || enemy.hp <= 0) continue;
+        const float gap = length(enemy.position - source.position);
+        if (gap >= range || !map().clearLine(cellAt(source.position), cellAt(enemy.position))) continue;
+        range = gap;
+        nearest = &enemy;
+    }
+    if (!nearest) return;
+    effects.push_back({source.position, sparkDuration, false, nearest->position});
+    hurtEnemy(*nearest, damage);
+}
+
+void Game::startVomit(Enemy& enemy, Vec toward, float maxReach) {
+    const Vec direction = directionOf(toward);
+    const float nose = enemyRadius(enemy.kind) * .55f;
+    Vec origin = enemy.position + direction * nose;
+    if (!map().walkable(cellAt(origin))) origin = enemy.position;
+    float reach = 0.f;
+    // Clip the stream at the first wall, door or machine.
+    while (reach + .15f <= maxReach && map().walkable(cellAt(origin + direction * (reach + .15f)))) {
+        reach += .15f;
+    }
+    if (reach > 0.f) {
+        jets.push_back({origin, direction, reach});
+        if (const auto* mod = modMob(enemy)) {
+            jets.back().damage = mod->damage;
+            jets.back().cause = mod->name.c_str();
+        }
+    }
+    enemy.cooldown = enemy.kind == Mob::Crawler ? 2.8f : 1.7f;
+    enemy.strike = VomitJet::duration;
+    enemy.faceLeft = toward.x < 0.f;
+}
+
+void Game::updateVomit(float dt) {
+    for (VomitJet& jet : jets) {
+        jet.age += dt;
+        if (jet.hit || jet.age >= VomitJet::duration) continue;
+        const Vec toPlayer = position - jet.origin;
+        const float forward = dot(toPlayer, jet.direction);
+        const Vec sideways{-jet.direction.y, jet.direction.x};
+        const float width = .20f + std::max(0.f, forward) * .11f;
+        if (forward < 0.f || forward > jet.front() + playerRadius * .45f ||
+            std::abs(dot(toPlayer, sideways)) > width + playerRadius * .45f ||
+            !map().clearLine(cellAt(jet.origin), cellAt(position))) continue;
+        jet.hit = true;
+        takeDamage(jet.damage, jet.cause);
+    }
+    jets.erase(std::remove_if(jets.begin(), jets.end(),
+                              [](const VomitJet& jet) { return jet.age >= VomitJet::duration; }), jets.end());
 }
 
 void Game::moveEnemy(Enemy& enemy, float speed, float dt) {
@@ -580,20 +815,46 @@ void Game::bossAction(Enemy& boss, float dt) {
         boss.faceLeft = position.x < boss.position.x;
     }
 
-    if (blastFuse > 0.f) {
-        blastFuse -= dt;
-        if (blastFuse <= 0.f) {
-            effects.push_back({blast, burstDuration, true});
-            if (length(position - blast) < explosionRadius) takeDamage(8, L"УДАРНАЯ ВОЛНА");
-        }
-    } else if (secondPhase && (blastCooldown -= dt) <= 0.f && gap < 18.f) {
-        blast = position;
-        blastFuse = 1.35f;
-        blastCooldown = 2.6f;
+    bossAttackCooldown -= dt;
+    if (bossAttackCooldown <= 0.f && gap < 18.f) {
+        const bool slime = nextBossAttack == HazardKind::SlimeWave;
+        hazards.push_back({slime ? boss.position : position, nextBossAttack});
+        nextBossAttack = slime ? HazardKind::Fumes : HazardKind::SlimeWave;
+        bossAttackCooldown = secondPhase ? 3.1f : 4.7f;
         boss.strike = enemyAttackDuration;
         boss.faceLeft = position.x < boss.position.x;
-        setNote(L"УХОДИТЕ ИЗ ЗОНЫ УДАРА!");
+        setNote(slime ? L"ВОЛНА СЛИЗИ! ОТОЙДИТЕ ОТ МАССЫ."
+                      : L"ГАЗ ПОД НОГАМИ! ВЫЙДИТЕ ИЗ ОБЛАКА.");
     }
+}
+
+float Game::slimeRadius(float age) {
+    return 1.8f + 8.4f * std::clamp(age - slimeWarning, 0.f, slimeDuration);
+}
+
+void Game::updateBossHazards(float dt, Vec previousPosition) {
+    for (BossHazard& hazard : hazards) {
+        const float previousAge = hazard.age;
+        hazard.age += dt;
+        if (hazard.kind == HazardKind::Fumes) {
+            if (hazard.age >= fumesWarning && hazard.age < fumesWarning + fumesDuration &&
+                length(position - hazard.center) <= fumesRadius) takeDamage(4, L"ЯДОВИТЫЕ ИСПАРЕНИЯ");
+            continue;
+        }
+        if (hazard.hit || hazard.age < slimeWarning || previousAge >= slimeWarning + slimeDuration) continue;
+        const float before = length(previousPosition - hazard.center) - slimeRadius(previousAge);
+        const float after = length(position - hazard.center) - slimeRadius(hazard.age);
+        const float contact = slimeWidth + playerRadius * .65f;
+        if (std::min(before, after) <= contact && std::max(before, after) >= -contact) {
+            hazard.hit = true;
+            takeDamage(8, L"ВОЛНА СЛИЗИ");
+        }
+    }
+    hazards.erase(std::remove_if(hazards.begin(), hazards.end(), [](const BossHazard& hazard) {
+        const float lifetime = hazard.kind == HazardKind::SlimeWave ? slimeWarning + slimeDuration
+                                                                    : fumesWarning + fumesDuration;
+        return hazard.age >= lifetime;
+    }), hazards.end());
 }
 
 void Game::summonBossWave() {
@@ -620,8 +881,8 @@ void Game::summonBossWave() {
         {-3, -9}, {9, -3}, {3, 9}, {-9, 3},
     }};
     constexpr std::array<Mob, 8> roster{{
-        Mob::Spider, Mob::Exploder, Mob::Vomiter, Mob::Spider,
-        Mob::Exploder, Mob::Giant, Mob::Vomiter, Mob::Spider,
+        Mob::Fused, Mob::Exploder, Mob::Vomiter, Mob::Fused,
+        Mob::Exploder, Mob::Giant, Mob::Vomiter, Mob::Fused,
     }};
     int spawned = 0;
     const unsigned start = waves++ * 3;
@@ -645,6 +906,7 @@ void Game::updateEnemies(float dt) {
     auto& enemies = floor().enemies;
     for (Enemy& enemy : enemies) {
         if (enemy.hp <= 0) continue;
+        const auto* mod = modMob(enemy);
         const Vec offset = position - enemy.position;
         const float gap = length(offset);
         const float sight = enemy.kind == Mob::Boss ? bossSight : enemySight;
@@ -661,32 +923,46 @@ void Game::updateEnemies(float dt) {
         enemy.cooldown -= dt;
         if (enemy.kind == Mob::Boss) {
             bossAction(enemy, dt);
-        } else if (enemy.kind == Mob::Exploder && (enemy.fuse >= 0.f || (gap < 2.2f && line))) {
+        } else if (enemy.kind == Mob::Exploder && (enemy.fuse >= 0.f || (gap < 2.25f && line))) {
             if (enemy.fuse < 0.f) {
-                enemy.fuse = .7f;
+                enemy.fuse = exploderFuse;
                 enemy.faceLeft = offset.x < 0.f;
             }
             enemy.fuse -= dt;
             if (enemy.fuse <= 0.f) {
-                if (gap < 3.f && line) takeDamage(6, L"ВЗРЫВ");
+                if (gap < exploderRadius && line) takeDamage(mod ? mod->damage : 6, mod ? mod->name.c_str() : L"ВЗРЫВ");
                 effects.push_back({enemy.position, burstDuration, true});
-                fallen.push_back({enemy, deathDuration});
+                leaveRemains(enemy);
                 enemy.hp = 0;
             }
-        } else if (ranged(enemy.kind) && line && gap < 8.f) {
+        } else if (vomits(enemy.kind) && enemy.strike > 0.f) {
+            continue;
+        } else if (vomits(enemy.kind) && line && enemy.cooldown <= 0.f &&
+                   gap < (enemy.kind == Mob::Crawler ? 4.9f : 6.4f)) {
+            startVomit(enemy, offset, enemy.kind == Mob::Crawler ? 5.2f : 6.75f);
+        } else if (enemy.kind == Mob::Spitter && line && gap < 8.f) {
             if (enemy.cooldown <= 0.f) {
-                shots.push_back({enemy.position, directionOf(offset) * 10.f, Shot::Acid, 1.15f});
+                const Vec direct = directionOf(offset);
+                const Vec side{-direct.y, direct.x};
+                const int burst = mod ? mod->burst : 1;
+                for (int i = 0; i < burst; ++i) {
+                    const float spread = (i - (burst - 1) * .5f) * .24f;
+                    const Vec velocity = directionOf(direct + side * spread) * 10.f;
+                    shots.push_back({enemy.position, velocity, Shot::Acid, 1.15f, mod ? mod->damage : 3,
+                                     mod ? mod->name.c_str() : L"КИСЛОТА", mod ? &mod->projectileSprite : nullptr});
+                }
                 enemy.cooldown = 1.7f;
                 enemy.strike = enemyAttackDuration;
                 enemy.faceLeft = offset.x < 0.f;
             }
         } else if (gap < playerRadius + enemyRadius(enemy.kind) + .16f && line) {
-            if (takeDamage(enemy.kind == Mob::Giant ? 5 : 2, name(enemy.kind))) {
+            const int damage = mod ? mod->damage : (enemy.kind == Mob::Giant ? 5 : 2);
+            if (takeDamage(damage, mod ? mod->name.c_str() : name(enemy.kind))) {
                 enemy.strike = enemyAttackDuration;
                 enemy.faceLeft = offset.x < 0.f;
             }
         } else {
-            moveEnemy(enemy, enemySpeed(enemy.kind), dt);
+            moveEnemy(enemy, mod ? mod->speed : enemySpeed(enemy.kind), dt);
         }
         if (result != Outcome::Playing) break;
     }
@@ -698,7 +974,9 @@ void Game::updateEnemies(float dt) {
 const wchar_t* Game::objective() const {
     if (armed) return L"ДОБЕРИТЕСЬ ДО ПОЖАРНОГО ВЫХОДА НА 3 ЭТАЖЕ";
     if (exitKey) return L"УСТАНОВИТЕ ЗАРЯД НА РЕАКТОРЕ";
-    if (bomb) return L"СПУСТИТЕСЬ НА -2 И УНИЧТОЖЬТЕ МАССУ";
+    if (bomb) {
+        return level == B2 ? L"УНИЧТОЖЬТЕ МАССУ У РЕАКТОРА" : L"СПУСТИТЕСЬ НА -2 И УНИЧТОЖЬТЕ МАССУ";
+    }
     if (power) return L"ПОГОВОРИТЕ С ВЫЖИВШИМ НА 3 ЭТАЖЕ";
     if (basementKey) return L"СПУСТИТЕСЬ С 1 ЭТАЖА И ВКЛЮЧИТЕ ЩИТОК";
     if (grateKey) return L"НАЙДИТЕ КЛЮЧ ОТ ПОДВАЛА НА 3 ЭТАЖЕ";

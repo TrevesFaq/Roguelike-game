@@ -1,9 +1,11 @@
 #pragma once
 
 #include "map.h"
+#include "mods.h"
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -11,7 +13,7 @@ namespace foundry {
 
 enum class Checkpoint;
 enum class Outcome { Playing, Dead, Explosion, Escaped };
-enum class Weapon { Pipe, Gear, Nailgun };
+enum class Weapon { Pipe, Gear, Nailgun, Mod };
 enum class Shot { Gear, Nail, Acid };
 
 struct PlayerInput {
@@ -25,6 +27,25 @@ struct Projectile {
     Vec velocity;
     Shot type;
     float lifetime;
+    int damage = 0;
+    const wchar_t* cause = nullptr;
+    const std::filesystem::path* sprite = nullptr;
+    float chainRange = 0.f;
+};
+
+struct VomitJet {
+    static constexpr float duration = .66f;
+    static constexpr float expansionTime = .48f;
+
+    Vec origin;
+    Vec direction;
+    float reach;
+    float age = 0.f;
+    bool hit = false;
+    int damage = 3;
+    const wchar_t* cause = L"РВОТА";
+
+    float front() const;
 };
 
 struct FallenEnemy {
@@ -36,6 +57,16 @@ struct CombatEffect {
     Vec position;
     float remaining;
     bool burst;
+    std::optional<Vec> arcTo;
+};
+
+enum class HazardKind { SlimeWave, Fumes };
+
+struct BossHazard {
+    Vec center;
+    HazardKind kind;
+    float age = 0.f;
+    bool hit = false;
 };
 
 class Game {
@@ -43,7 +74,15 @@ public:
     static constexpr int maxHealth = 52;
     static constexpr float playerSpeed = 10.1f; // Floor cells per second.
     static constexpr float flashlightRadius = 5.6f;
-    static constexpr float explosionRadius = 3.1f;
+    static constexpr float exploderRadius = 3.f;
+    static constexpr float exploderFuse = .7f;
+    static constexpr float slimeWarning = .95f;
+    static constexpr float slimeDuration = 1.65f;
+    static constexpr float slimeWidth = .55f;
+    static constexpr float fumesWarning = 1.05f;
+    static constexpr float fumesDuration = 6.f;
+    static constexpr float fumesRadius = 3.6f;
+    static float slimeRadius(float age);
     static constexpr float escapeTime = 90.f;
     static constexpr float swingDuration = .22f;
     static constexpr float fireDuration = .18f;
@@ -58,6 +97,7 @@ public:
     void update(float seconds, const PlayerInput& input = {});
     void interact();
     void select(Weapon weapon);
+    void addMods(std::shared_ptr<const ModContent> content);
     void setPaused(bool value) { paused = value; }
 
     const Floor& map() const { return floors[level]; }
@@ -65,6 +105,7 @@ public:
     Vec player() const { return position; }
     Vec facing() const { return aim; }
     float swing() const { return swingTime; }
+    float swingReach() const { return meleeReach; }
     Vec swingDirection() const { return swingAim; }
     float firing() const { return fireTime; }
     Vec fireDirection() const { return fireAim; }
@@ -80,15 +121,22 @@ public:
     float pipeReadiness() const;
     bool hasNailgun() const { return nailgun; }
     Weapon weapon() const { return selected; }
+    const ModWeapon* activeModWeapon() const;
+    const ModWeapon* swingModWeapon() const;
+    const ModWeapon* fireModWeapon() const;
+    bool hasModWeapon() const { return !ownedWeapons.empty(); }
+    const ModMob* modMob(const Enemy& enemy) const;
+    const ModWeapon& modWeapon(int index) const { return mods->weapons[index]; }
+    float modWeaponReadiness() const;
     bool visible(Point p) const;
     bool lightsOn() const { return power; }
     bool talking() const { return dialogueLine >= 0; }
     std::wstring dialogueText() const;
     const std::vector<Projectile>& projectiles() const { return shots; }
+    const std::vector<VomitJet>& vomitJets() const { return jets; }
     const std::vector<FallenEnemy>& fallenEnemies() const { return fallen; }
     const std::vector<CombatEffect>& combatEffects() const { return effects; }
-    float blastTime() const { return blastFuse; }
-    Vec blastPosition() const { return blast; }
+    const std::vector<BossHazard>& bossHazards() const { return hazards; }
     bool alarmActive() const { return armed; }
     float timeLeft() const { return static_cast<float>(remaining); }
     Outcome outcome() const { return result; }
@@ -126,6 +174,7 @@ private:
     float attackCooldown = 0.f;
     float pipeCooldown = 0.f;
     float swingTime = 0.f;
+    float meleeReach = 2.9f;
     float fireTime = 0.f;
     float hurtTime = 0.f;
     float invulnerability = 0.f;
@@ -134,6 +183,12 @@ private:
     bool moving = false;
     Shot firedShot = Shot::Gear;
     Weapon selected = Weapon::Pipe;
+    std::shared_ptr<const ModContent> mods;
+    std::vector<int> ownedWeapons;
+    std::size_t modSlot = 0;
+    int swingMod = -1;
+    int fireMod = -1;
+    float modCooldown = 0.f;
     Outcome result = Outcome::Playing;
     std::wstring log = L"ВЫ ПОСЛЕДНИЙ ИЗ ЭКСПЕДИЦИИ.";
     float noticeTime = 3.f;
@@ -143,11 +198,12 @@ private:
     Floor::Distances paths{};
     Floor::Distances largePaths{};
     std::vector<Projectile> shots;
+    std::vector<VomitJet> jets;
     std::vector<FallenEnemy> fallen;
     std::vector<CombatEffect> effects;
-    Vec blast;
-    float blastFuse = 0.f;
-    float blastCooldown = 1.3f;
+    std::vector<BossHazard> hazards;
+    float bossAttackCooldown = 1.6f;
+    HazardKind nextBossAttack = HazardKind::SlimeWave;
     unsigned waves = 0;
 
     Floor& floor() { return floors[level]; }
@@ -160,17 +216,26 @@ private:
     void refreshMap();
     void restorePower();
     void attack();
+    void selectModWeapon();
+    void attackWithModWeapon();
+    void strikeMelee(int damage, float reach, int mod = -1);
+    void chainSpark(const Enemy& source, int damage, float range);
     void strikeWithPipe();
     void hurtEnemy(Enemy& enemy, int damage);
+    void leaveRemains(const Enemy& enemy);
     bool takeDamage(int damage, const wchar_t* cause);
     void step(float dt, const PlayerInput& input);
     void updateShots(float dt);
+    void startVomit(Enemy& enemy, Vec toward, float reach);
+    void updateVomit(float dt);
     void updateEnemies(float dt);
     void moveEnemy(Enemy& enemy, float speed, float dt);
     void bossAction(Enemy& boss, float dt);
+    void updateBossHazards(float dt, Vec previousPosition);
     void summonBossWave();
 };
 
 float enemyRadius(Mob mob);
+bool vomits(Mob mob);
 
 } // namespace foundry

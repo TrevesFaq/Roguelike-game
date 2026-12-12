@@ -1,0 +1,2 @@
+id,name,hp,damage,speed,behavior,floor,count,sprite,animation,projectile_sprite,burst
+workshop_mutant,Цеховой мутант,38,7,5.2,acid,1,2,mutant.png,mutant_actions.png,acid_drop.png,3

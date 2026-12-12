@@ -34,7 +34,7 @@ Point cellAt(Vec v);
 
 enum class Tile : unsigned char { Wall, Floor, Bridge, Up, Down, Gate, Machine, Panel, Reactor, Exit };
 enum class Item : unsigned char { None, Pipe, Gear, Nailgun, Nails, Medkit, GrateKey, BasementKey };
-enum class Mob { Worker, Screamer, Crawler, Spitter, Spider, Giant, Exploder, Vomiter, Boss };
+enum class Mob { Worker, Screamer, Crawler, Spitter, Fused, Giant, Exploder, Vomiter, Boss };
 
 struct Enemy {
     Vec position;
@@ -49,6 +49,17 @@ struct Enemy {
     float stride = 0.f;
     bool moving = false;
     bool faceLeft = false;
+    int mod = -1;
+};
+
+struct WeaponPickup {
+    Point cell;
+    int mod;
+};
+
+struct Remains {
+    Vec position;
+    Mob kind;
 };
 
 enum FloorId { B2, B1, F1, F2, F3, FloorCount };
@@ -63,6 +74,8 @@ struct Floor {
     std::array<Item, width * height> items{};
     Flags seen{};
     std::vector<Enemy> enemies;
+    std::vector<Remains> remains;
+    std::vector<WeaponPickup> modWeapons;
     std::vector<Point> machines;
     std::vector<Point> gate;
     std::vector<Point> servicePassage;

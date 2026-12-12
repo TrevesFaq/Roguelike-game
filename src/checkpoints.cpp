@@ -96,9 +96,14 @@ Json saveFloor(const Floor& floor) {
             {"fuse", enemy.fuse},
         });
     }
+    Json remains = Json::array();
+    for (const auto& trace : floor.remains) {
+        remains.push_back({{"position", position(trace.position)}, {"kind", static_cast<int>(trace.kind)}});
+    }
     return {
         {"tiles", packGrid(floor.tiles)}, {"items", packGrid(floor.items)}, {"seen", packGrid(floor.seen)},
-        {"enemies", std::move(enemies)}, {"machines", points(floor.machines)}, {"gate", points(floor.gate)},
+        {"enemies", std::move(enemies)}, {"remains", std::move(remains)},
+        {"machines", points(floor.machines)}, {"gate", points(floor.gate)},
         {"service_passage", points(floor.servicePassage)}, {"reinforcement", point(floor.reinforcement)},
         {"entry", point(floor.entry)}, {"up", point(floor.up)}, {"down", point(floor.down)},
         {"panel", point(floor.panel)}, {"survivor", point(floor.survivor)}, {"reactor", point(floor.reactor)},
@@ -144,6 +149,15 @@ Floor loadFloor(const Json& data) {
         require(std::isfinite(enemy.cooldown) && std::isfinite(enemy.fuse));
         floor.enemies.push_back(enemy);
     }
+    if (data.contains("remains")) {
+        const auto& remains = data.at("remains");
+        require(remains.is_array() && remains.size() <= 128);
+        for (const auto& trace : remains) {
+            const int kind = trace.at("kind").get<int>();
+            require(kind >= 0 && kind <= static_cast<int>(Mob::Boss));
+            floor.remains.push_back({readPosition(trace.at("position")), static_cast<Mob>(kind)});
+        }
+    }
     return floor;
 }
 
@@ -165,6 +179,7 @@ std::filesystem::path checkpointPath(const std::filesystem::path& directory, Che
 }
 
 bool writeTestCheckpoint(const Game& game, const std::filesystem::path& file, Checkpoint slot) {
+    if (game.mods) return false; // The bundled fixtures contain only base campaign data.
     const bool beforePower = slot == Checkpoint::BeforePower;
     const bool correctStage = beforePower
         ? game.level == B1 && !game.power && game.nearby() == Game::Interaction::Panel

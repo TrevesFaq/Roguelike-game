@@ -103,11 +103,12 @@ Floor::Distances Floor::distancesFrom(Point start, float clearance) const {
 
 int enemyHealth(Mob kind) {
     switch (kind) {
-    case Mob::Crawler:
     case Mob::Exploder: return 12;
-    case Mob::Giant: return 28;
-    case Mob::Screamer:
-    case Mob::Spider: return 18;
+    case Mob::Crawler: return 15;
+    case Mob::Screamer: return 18;
+    case Mob::Vomiter: return 22;
+    case Mob::Fused: return 30;
+    case Mob::Giant: return 48;
     case Mob::Boss: return 600;
     default: return 14;
     }
@@ -404,7 +405,22 @@ void upperFloor(Layout& map, FloorId id) {
     floor.reinforcement = center(key) + Point{-5, 3};
     map.item(center(key), id == F2 ? Item::GrateKey : Item::BasementKey);
     map.item(center(start) + Point{-4, 0}, Item::Medkit);
-    map.item(center(ordered[2]) + Point{0, 4}, Item::Medkit);
+    if (id == F2) {
+        map.item(center(start) + Point{2, 0}, Item::Gear);
+        map.item(center(start) + Point{4, 0}, Item::Gear);
+        const auto fromStairs = tree.distances(start);
+        const auto toKey = tree.distances(key);
+        const int half = fromStairs[key] / 2;
+        // Put the second medkit on the route through the contested wing.
+        for (int s = 0; s < sectors; ++s) {
+            if (fromStairs[s] == half && fromStairs[s] + toKey[s] == fromStairs[key]) {
+                map.item(center(s), Item::Medkit);
+                break;
+            }
+        }
+    } else {
+        map.item(center(ordered[2]) + Point{0, 4}, Item::Medkit);
+    }
     for (std::size_t i = 0; i < ordered.size(); ++i) {
         const int s = ordered[i];
         if (i % 2 == 0) map.machine(s);

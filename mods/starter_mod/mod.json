@@ -1,0 +1,40 @@
+{
+  "id": "best_mod",
+  "name": "ЛУЧШИЙ МОД",
+  "version": "1.0",
+  "monsters": [
+    {
+      "id": "spiderman",
+      "name": "Человек Паук",
+      "behavior": "vomit",
+      "hp": 70,
+      "floor": 1,
+      "count": 2,
+      "sprite": "spiderman.png"
+    },
+    {
+      "id": "patrick",
+      "name": "Патрик Бейтмен",
+      "behavior": "explode",
+      "hp": 99,
+      "floor": 1,
+      "count": 8,
+      "sprite": "patrick.png"
+    }
+  ],
+  "weapons": [
+    {
+      "id": "rainbow_gun",
+      "name": "Радужная пушка",
+      "attack": "ranged",
+      "damage": 5,
+      "range": 20,
+      "cooldown": 0.12,
+      "ammo": "nails",
+      "floor": 1,
+      "projectile_sprite": "rainbow.png",
+      "grip_x": 0.25,
+      "grip_y": 0.75
+    }
+  ]
+}

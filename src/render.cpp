@@ -65,6 +65,9 @@ constexpr unsigned char digits[][7] = {
 };
 
 int glyphRow(wchar_t ch, int row) {
+    if (ch >= L'а' && ch <= L'я') ch = L'А' + (ch - L'а');
+    if (ch >= L'a' && ch <= L'z') ch = L'A' + (ch - L'a');
+    if (ch == L'ё') ch = L'Ё';
     if (ch >= L'А' && ch <= L'Я') return cyrillic[ch - L'А'][row];
     if (ch >= L'A' && ch <= L'Z') return latin[ch - L'A'][row];
     if (ch >= L'0' && ch <= L'9') return digits[ch - L'0'][row];
@@ -153,6 +156,12 @@ void drawPanel(sf::RenderTarget& target, const Game& game) {
           game.weapon() == Weapon::Gear ? amber : ink);
     label(target, game.hasNailgun() ? L"3  ГВОЗДЕМЁТ  " + std::to_wstring(game.nailCount()) : L"3  ГВОЗДЕМЁТ ЗАПЕРТ",
           x, 368, 2, game.weapon() == Weapon::Nailgun ? amber : muted);
+    if (const auto* mod = game.activeModWeapon()) {
+        label(target, L"4 " + mod->name, x, 385, 1.6f, amber);
+        box(target, x, 398, 280 * game.modWeaponReadiness(), 2, amber);
+    } else if (game.hasModWeapon()) {
+        label(target, L"4  МОД-ОРУЖИЕ", x, 385, 1.6f, muted);
+    }
     box(target, x, 401, 280, 1, muted);
     label(target, L"КАРТА ЭТАЖА", x, 419, 1.5f, muted);
     const float miniY = 443.f;

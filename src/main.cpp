@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <random>
@@ -47,6 +48,28 @@ int dependencyCheck() {
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     if (mode == "--self-test") return dependencyCheck();
+    const auto assets = assetDirectory(argv[0]);
+    const auto directory = mode == "--validate-mods" && argc > 2
+        ? std::filesystem::u8path(argv[2]) : assets.parent_path() / "mods";
+    auto loadedMods = loadMods(directory);
+    if (mode == "--validate-mods" && argc > 2 && !std::filesystem::exists(directory)) {
+        loadedMods.errors.push_back(directory.u8string() + ": directory not found");
+    }
+    for (const auto& error : loadedMods.errors) std::cerr << error << '\n';
+    if (mode == "--validate-mods") {
+        std::cout << "Monsters: " << loadedMods.content.mobs.size() << ", weapons: "
+                  << loadedMods.content.weapons.size() << ", errors: " << loadedMods.errors.size() << '\n';
+        return loadedMods.errors.empty() ? 0 : 1;
+    }
+    const auto logFile = assets.parent_path() / "mods.log";
+    std::error_code logError;
+    const auto logStatus = std::filesystem::symlink_status(logFile, logError);
+    if (!std::filesystem::is_symlink(logStatus) &&
+        (!loadedMods.errors.empty() || std::filesystem::is_regular_file(logStatus))) {
+        std::ofstream log(logFile, std::ios::binary);
+        for (const auto& error : loadedMods.errors) log << error << '\n';
+    }
+    const auto mods = std::make_shared<const ModContent>(std::move(loadedMods.content));
     const bool checkpointSmoke = mode == "--smoke-checkpoints";
     const bool smoke = mode == "--smoke-window" || checkpointSmoke;
 
@@ -62,9 +85,11 @@ int main(int argc, char** argv) {
     const unsigned height = std::min<unsigned>(desktop.height * 90 / 100, screenHeight);
     sf::RenderWindow window(sf::VideoMode(width, height), sf::String(L"Литейный завод"));
     if (!window.isOpen()) return 1;
-    const auto assets = assetDirectory(argv[0]);
-    const Sprites sprites(assets);
-    if (smoke) std::cout << "PNG textures loaded: " << sprites.loaded() << '/' << Sprites::count << '\n';
+    const Sprites sprites(assets, *mods);
+    if (smoke) {
+        std::cout << "PNG textures loaded: " << sprites.loaded() << '/' << Sprites::count << '\n';
+        std::cout << "Mod monsters: " << mods->mobs.size() << ", mod weapons: " << mods->weapons.size() << '\n';
+    }
     fitView(window, width, height);
     window.setFramerateLimit(60);
     window.setKeyRepeatEnabled(false);
@@ -79,6 +104,7 @@ int main(int argc, char** argv) {
     };
     const auto start = [&] {
         game.emplace(seed());
+        game->addMods(mods);
         camera = cameraTarget(game->player());
         show(Screen::Playing);
     };
@@ -89,6 +115,7 @@ int main(int argc, char** argv) {
             return;
         }
         game = std::move(saved);
+        game->addMods(mods);
         camera = cameraTarget(game->player());
         show(Screen::Playing);
     };
@@ -139,6 +166,7 @@ int main(int argc, char** argv) {
                     case Keyboard::Num1: game->select(Weapon::Pipe); break;
                     case Keyboard::Num2: game->select(Weapon::Gear); break;
                     case Keyboard::Num3: game->select(Weapon::Nailgun); break;
+                    case Keyboard::Num4: game->select(Weapon::Mod); break;
                     default: break;
                     }
                 }

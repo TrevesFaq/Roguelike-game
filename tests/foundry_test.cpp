@@ -2,6 +2,7 @@
 #include "checkpoints.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <set>
@@ -27,11 +28,12 @@ Point findItem(const Floor& floor, Item item) {
 }
 
 // Drive the same movement and aiming interface used by the window.
-void tick(Game& game, Vec destination, float dt, bool defend = true) {
+void tick(Game& game, Vec destination, float dt, bool defend = true, bool focusBoss = false) {
     PlayerInput input;
     input.movement = destination - game.player();
     Weapon weapon = Weapon::Pipe;
     const Enemy* target = nullptr;
+    float targetScore = 100.f;
     if (defend) {
         for (const Enemy& enemy : game.map().enemies) {
             const float gap = length(enemy.position - game.player());
@@ -40,8 +42,11 @@ void tick(Game& game, Vec destination, float dt, bool defend = true) {
             const bool canThrow = !canShoot && game.gearCount() > 0;
             const float range = canShoot ? 16.f : (canThrow ? 9.f : meleeRange);
             if (gap > range || !game.map().clearLine(cellAt(game.player()), cellAt(enemy.position))) continue;
-            if (target && gap >= length(target->position - game.player())) continue;
+            float score = gap;
+            if (focusBoss && enemy.kind == Mob::Boss) score = enemy.hp < 120 ? 0.f : std::min(gap, 4.5f);
+            if (score >= targetScore) continue;
             target = &enemy;
+            targetScore = score;
             const bool useGears = canThrow && (gap > meleeRange || game.pipeReadiness() < .95f);
             weapon = canShoot ? Weapon::Nailgun : (useGears ? Weapon::Gear : Weapon::Pipe);
         }
@@ -62,14 +67,52 @@ void tick(Game& game, Vec destination, float dt, bool defend = true) {
             break;
         }
     }
+    if (defend) {
+        for (const VomitJet& jet : game.vomitJets()) {
+            if (jet.hit) continue;
+            const Vec offset = game.player() - jet.origin;
+            const Vec side{-jet.direction.y, jet.direction.x};
+            const float along = dot(offset, jet.direction);
+            const float lateral = dot(offset, side);
+            if (along < 0.f || along > jet.reach + .55f ||
+                std::abs(lateral) > .73f + along * .11f) continue;
+            const Vec dodge = side * (lateral < 0.f ? -1.f : 1.f);
+            if (game.map().fits(game.player() + dodge * .35f, .92f)) input.movement = dodge;
+            else if (game.map().fits(game.player() - dodge * .35f, .92f)) input.movement = dodge * -1.f;
+            else input.movement = jet.direction;
+            break;
+        }
+    }
     game.update(dt, input);
 }
 
-void approach(Game& game, Point goal, bool defend = true) {
+Point nearestMedkit(const Game& game, int limit) {
+    const auto distances = game.map().distancesFrom(cellAt(game.player()), .92f);
+    Point medkit = nowhere;
+    for (int y = 0; y < Floor::height; ++y) {
+        for (int x = 0; x < Floor::width; ++x) {
+            const Point cell{x, y};
+            const int index = Floor::index(cell);
+            if (game.map().items[index] != Item::Medkit || distances[index] < 0 || distances[index] >= limit) continue;
+            limit = distances[index];
+            medkit = cell;
+        }
+    }
+    return medkit;
+}
+
+void approach(Game& game, Point goal, bool defend = true, bool allowHeal = true) {
     check(Floor::contains(goal) && game.map().walkable(goal), "Invalid navigation goal");
     const auto distances = game.map().distancesFrom(goal, .92f);
     Point waypoint = cellAt(game.player());
     for (int frame = 0; frame < 3600; ++frame) {
+        if (defend && allowHeal && !game.alarmActive() && game.health() <= 20 && frame % 20 == 0) {
+            const Point medkit = nearestMedkit(game, 38);
+            if (medkit != nowhere && medkit != goal) {
+                approach(game, medkit, true, false);
+                waypoint = cellAt(game.player());
+            }
+        }
         if (length(middle(waypoint) - game.player()) < .06f) {
             if (waypoint == goal) return;
             const int here = distances[Floor::index(waypoint)];
@@ -101,18 +144,7 @@ void use(Game& game, Point point, FloorId expected) {
 
 void heal(Game& game) {
     if (game.health() == Game::maxHealth) return;
-    const auto distances = game.map().distancesFrom(cellAt(game.player()), .92f);
-    int nearest = Floor::width * Floor::height;
-    Point medkit = nowhere;
-    for (int y = 0; y < Floor::height; ++y) {
-        for (int x = 0; x < Floor::width; ++x) {
-            const Point cell{x, y};
-            const int index = Floor::index(cell);
-            if (game.map().items[index] != Item::Medkit || distances[index] < 0 || distances[index] >= nearest) continue;
-            nearest = distances[index];
-            medkit = cell;
-        }
-    }
+    const Point medkit = nearestMedkit(game, Floor::width * Floor::height);
     if (medkit != nowhere) approach(game, medkit);
 }
 
@@ -219,13 +251,26 @@ void checkEnemyPursuit() {
     check(guard->alert && length(guard->position - beforeRetreat) > 2.f,
           "Enemy stopped following the retreating player");
     check(game.map().fits(guard->position, enemyRadius(guard->kind)), "Pursuer clipped through a wall");
+
+    for (int step = 0; step < 100 && game.vomitJets().empty(); ++step) {
+        game.update(.025f, {directionOf(guard->position - game.player())});
+    }
+    check(!game.vomitJets().empty() && game.projectiles().empty(), "Crawler did not use a vomit stream");
+    const int health = game.health();
+    const float previousFront = game.vomitJets().front().front();
+    game.update(.51f);
+    check(!game.vomitJets().empty() && game.vomitJets().front().front() > previousFront &&
+          game.vomitJets().front().hit && game.health() == health - 3,
+          "Vomit stream did not extend and hit the player once");
 }
 
 void finishBoss(Game& game) {
     std::size_t secondPhasePeak = 0;
     bool sawShot = false;
     bool sawHit = false;
-    for (int frame = 0; frame < 1200; ++frame) {
+    bool sawSlime = false;
+    bool sawFumes = false;
+    for (int frame = 0; frame < 1800; ++frame) {
         const auto& enemies = game.map().enemies;
         const auto boss = std::find_if(enemies.begin(), enemies.end(),
                                        [](const Enemy& enemy) { return enemy.kind == Mob::Boss; });
@@ -233,6 +278,11 @@ void finishBoss(Game& game) {
             check(secondPhasePeak >= 8, "The second phase never fielded a full wave");
             check(sawShot && sawHit && !game.fallenEnemies().empty(),
                   "Boss combat did not produce shooting, hit and death animations");
+            const auto& remains = game.map().remains;
+            check(sawSlime && sawFumes && std::any_of(remains.begin(), remains.end(), [](const Remains& trace) {
+                return trace.kind == Mob::Boss;
+            }),
+                  "Boss combat did not produce both hazards and persistent remains");
             return;
         }
         if (boss->hp <= enemyHealth(Mob::Boss) / 2) {
@@ -241,17 +291,39 @@ void finishBoss(Game& game) {
         const Vec p = game.player();
         const Vec toBoss = boss->position - p;
         Vec movement{};
-        if (game.blastTime() > 0.f && length(p - game.blastPosition()) < Game::explosionRadius + .85f) {
-            movement = length(p - game.blastPosition()) < .1f ? directionOf(toBoss) * -1.f : p - game.blastPosition();
-        } else if (length(toBoss) > 13.f) movement = toBoss;
+        if (length(toBoss) > 13.f) movement = toBoss;
         else if (length(toBoss) < 5.f) movement = toBoss * -1.f;
-        tick(game, p + movement, .05f);
+        for (const BossHazard& hazard : game.bossHazards()) {
+            const Vec away = p - hazard.center;
+            const float distance = length(away);
+            if (hazard.kind == HazardKind::Fumes) {
+                sawFumes = sawFumes || hazard.age >= Game::fumesWarning;
+                if (distance < Game::fumesRadius + 1.f) {
+                    movement = distance < .1f ? directionOf(toBoss) * -1.f : away;
+                    break;
+                }
+            } else {
+                sawSlime = sawSlime || hazard.age >= Game::slimeWarning;
+                const float end = Game::slimeRadius(Game::slimeWarning + Game::slimeDuration);
+                const float front = Game::slimeRadius(hazard.age);
+                const bool approaching = hazard.age < Game::slimeWarning ? distance < 9.f
+                    : distance > front - 1.4f && distance < front + 3.1f;
+                if (approaching && distance < end + 1.3f) movement = away;
+            }
+        }
+        tick(game, p + movement, .05f, true, true);
         sawShot = sawShot || game.firing() > 0.f;
         sawHit = sawHit || std::any_of(enemies.begin(), enemies.end(), [](const Enemy& enemy) {
             return enemy.flash > 0.f;
         });
         check(game.outcome() == Outcome::Playing, "Player died in boss fight");
     }
+    const auto& enemies = game.map().enemies;
+    const auto boss = std::find_if(enemies.begin(), enemies.end(),
+                                   [](const Enemy& enemy) { return enemy.kind == Mob::Boss; });
+    std::cerr << "Boss HP " << (boss == enemies.end() ? 0 : boss->hp)
+              << ", player HP " << game.health() << ", nails " << game.nailCount()
+              << ", player " << game.player().x << ',' << game.player().y << '\n';
     check(false, "Boss could not be defeated");
 }
 
@@ -322,18 +394,27 @@ void playCampaign(unsigned seed, const std::filesystem::path* checkpoints = null
     finishBoss(game);
     use(game, game.map().reactor, B2);
     check(game.alarmActive() && game.timeLeft() == Game::escapeTime, "Charge did not start the timer");
-    Game late = game;
-    late.setPaused(true);
-    late.update(92.f);
-    check(late.outcome() == Outcome::Playing && late.timeLeft() == Game::escapeTime, "Timer advanced during pause");
-    late.setPaused(false);
-    late.update(92.f);
-    check(late.outcome() == Outcome::Explosion, "Timer expiry did not end the run");
     use(game, game.map().up, B1);
+    if (seed == 42) {
+        Game revisit = game;
+        use(revisit, revisit.map().down, B2);
+        const auto& remains = revisit.map().remains;
+        check(std::any_of(remains.begin(), remains.end(), [](const Remains& trace) { return trace.kind == Mob::Boss; }),
+              "Boss remains were lost when leaving and reentering the arena");
+    }
     use(game, game.map().up, F1);
     use(game, game.map().up, F2);
     use(game, game.map().up, F3);
-    use(game, game.map().exit, F3);
+    approach(game, game.map().exit);
+    Game late = game;
+    const float timeLeft = late.timeLeft();
+    late.setPaused(true);
+    late.update(92.f);
+    check(late.outcome() == Outcome::Playing && late.timeLeft() == timeLeft, "Timer advanced during pause");
+    late.setPaused(false);
+    late.update(92.f);
+    check(late.outcome() == Outcome::Explosion, "Timer expiry did not end the run");
+    game.interact();
     check(game.outcome() == Outcome::Escaped, "Fire exit did not complete the run");
 }
 
@@ -356,9 +437,72 @@ void verifyCheckpoints(const std::filesystem::path& directory) {
     std::cout << "Both checkpoints loaded. Power restored and boss defeated after loading.\n";
 }
 
+void verifyMods(const std::filesystem::path& directory) {
+    auto loaded = loadMods(directory);
+    check(loaded.errors.empty() && loaded.content.mobs.size() == 1 && loaded.content.weapons.size() == 2,
+          "The example mod did not load");
+    const auto content = std::make_shared<const ModContent>(std::move(loaded.content));
+    Game game(42);
+    game.addMods(content);
+    game.addMods(content);
+    check(game.map().modWeapons.size() == 2, "Mod weapons did not spawn exactly once");
+    const auto enemies = std::count_if(game.map().enemies.begin(), game.map().enemies.end(), [&](const Enemy& enemy) {
+        return game.modMob(enemy) && enemy.kind == Mob::Spitter && enemy.hp == 38;
+    });
+    check(enemies == 2, "Mod enemies did not spawn with the configured behavior and health");
+
+    while (!game.map().modWeapons.empty()) approach(game, game.map().modWeapons.front().cell, false);
+    check(game.activeModWeapon(), "Could not equip a mod pickup");
+    const auto first = game.activeModWeapon()->id;
+    game.select(Weapon::Mod);
+    check(game.activeModWeapon()->id != first, "Key 4 did not cycle the equipped mod weapon");
+    if (game.activeModWeapon()->attack != AttackMode::Melee) game.select(Weapon::Mod);
+    game.update(.04f, {{}, game.player() + Vec{1.f, 0.f}, true});
+    check(game.swing() > 0.f && std::abs(game.swingReach() - 3.8f) < .001f, "Mod melee range was ignored");
+    game.update(.72f);
+
+    game.select(Weapon::Mod);
+    game.update(.04f, {{}, game.player() + Vec{1.f, 0.f}, true});
+    check(game.projectiles().size() == 1 && game.projectiles().front().damage == 13,
+          "Ranged mod weapon did not use its configured damage");
+    check(game.projectiles().front().sprite && game.projectiles().front().sprite->filename() == "spark_bolt.png",
+          "The ranged projectile lost its mod sprite");
+    game.update(.12f, {{}, game.player() + Vec{1.f, 0.f}, true});
+    check(game.projectiles().size() == 1, "Ranged mod weapon fired before its cooldown");
+    game.update(.8f);
+    approach(game, game.map().entry, false);
+    const Point start = cellAt(game.player());
+    // Isolate a pair in the safe starting room so the chain hit is deterministic.
+    auto& roster = const_cast<Floor&>(game.map()).enemies;
+    roster = {makeEnemy(start + Point{5, 0}, Mob::Worker), makeEnemy(start + Point{5, 3}, Mob::Worker)};
+    game.update(.23f, {{}, game.player() + Vec{1.f, 0.f}, true});
+    check(roster.size() == 2 && roster[0].hp == enemyHealth(Mob::Worker) - 13 &&
+          roster[1].hp == enemyHealth(Mob::Worker) - 6, "Electric bolt did not chain half damage");
+    check(std::any_of(game.combatEffects().begin(), game.combatEffects().end(),
+                      [](const CombatEffect& effect) { return effect.arcTo.has_value(); }),
+          "The chain hit did not produce an electric arc");
+
+    Enemy mutant = makeEnemy(start + Point{5, 0}, Mob::Spitter);
+    mutant.mod = 0;
+    mutant.hp = content->mobs.front().health;
+    mutant.alert = true;
+    mutant.cooldown = 0.f;
+    roster = {mutant};
+    game.update(.02f);
+    check(game.projectiles().size() == 3 && std::all_of(game.projectiles().begin(), game.projectiles().end(),
+          [](const Projectile& shot) {
+              return shot.type == Shot::Acid && shot.sprite && shot.sprite->filename() == "acid_drop.png";
+          }), "Workshop mutant did not fire its three custom acid projectiles");
+    std::cout << "Example CSV monster and both JSON weapons loaded and played.\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--verify-mods") {
+        verifyMods(argv[2]);
+        return 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "--write-checkpoints") {
         const std::filesystem::path directory = argv[2];
         std::filesystem::create_directories(directory);
