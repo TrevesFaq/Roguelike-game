@@ -1,5 +1,8 @@
 # Windows 10/11: установка и запуск в VS Code
 
+Готовый EXE и комплект с библиотеками для сборки лежат в [релизе](https://github.com/TrevesFaq/Roguelike-game/releases/tag/v0.1.0).
+В комплекте есть `START-HERE.txt` и `Build-Game.cmd`. Шаги ниже описывают сборку после обычного клонирования репозитория.
+
 ## 1. Инструменты
 
 Установите Git for Windows, VS Code и **Visual Studio Build Tools 2022**
@@ -40,13 +43,10 @@ git checkout 2024.11.16
 
 ## 3. Получение и сборка проекта
 
-После публикации веток в GitHub:
-
 ```powershell
 Set-Location C:\dev
 git clone https://github.com/TrevesFaq/Roguelike-game.git
 Set-Location Roguelike-game
-git switch feature/core
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=C:/dev/vcpkg/scripts/buildsystems/vcpkg.cmake"
 cmake --build build --config Debug --parallel 2
 ctest --test-dir build -C Debug --output-on-failure
